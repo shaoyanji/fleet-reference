@@ -1,0 +1,63 @@
+name: CI Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  fleet-gate:
+    name: NixOS Fleet Check & Demo Transcript
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for committed secrets or age recipients
+        run: |
+          pattern='[a]ge1|[B]EGIN .*PRIVATE KEY'
+          if git grep -n -iE "$pattern"; then
+            echo "ERROR: committed secret pattern detected"
+            exit 1
+          fi
+          echo "PASS: no committed secrets found"
+
+      - name: Enable KVM for QEMU NixOS VM tests
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            ls -la /dev/kvm
+          else
+            echo "/dev/kvm not available; NixOS VM test will fall back to TCG"
+          fi
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Run nix flake check (eval + secret check + 7-step NixOS VM test)
+        run: nix flake check --print-build-logs
+
+      - name: Run nixos-rebuild dry-build for ca, app, web
+        run: |
+          for host in ca app web; do
+            echo "==> dry-build for $host"
+            nix run nixpkgs#nixos-rebuild -- dry-build --flake ".#$host"
+          done
+
+      - name: Run live demo and capture transcript
+        run: |
+          set -o pipefail
+          nix run .#demo 2>&1 | tee demo-transcript.txt
+          for i in 1 2 3 4 5 6 7; do
+            grep -q "\[$i/7\].*PASS" demo-transcript.txt
+          done
+
+      - name: Upload demo transcript artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-reference-demo-transcript
+          path: demo-transcript.txt
+          retention-days: 30

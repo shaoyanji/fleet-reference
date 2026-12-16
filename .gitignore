@@ -1,0 +1,8 @@
+# NixOS build results
+result
+result-*
+
+# Temporary files
+*.swp
+*.tmp
+.direnv/
